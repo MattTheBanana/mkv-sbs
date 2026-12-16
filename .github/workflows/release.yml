@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: mkv-sbs-linux-x86_64
+          - os: windows-latest
+            asset: mkv-sbs-windows-x86_64.exe
+          - os: macos-latest
+            asset: mkv-sbs-macos-universal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinerama0-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-xkb-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libssl-dev
+      - name: Reconstruct source archive (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cat mkv-sbs-source.tar.gz.part01 mkv-sbs-source.tar.gz.part02 mkv-sbs-source.tar.gz.part03 mkv-sbs-source.tar.gz.part04 > mkv-sbs-source.tar.gz
+          tar -xzf mkv-sbs-source.tar.gz
+      - name: Reconstruct source archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $parts = 1..4 | ForEach-Object { "mkv-sbs-source.tar.gz.part{0:D2}" -f $_ }
+          $out = [System.IO.File]::Create("mkv-sbs-source.tar.gz")
+          try {
+            foreach ($part in $parts) {
+              $bytes = [System.IO.File]::ReadAllBytes($part)
+              $out.Write($bytes, 0, $bytes.Length)
+            }
+          } finally {
+            $out.Dispose()
+          }
+          tar -xzf mkv-sbs-source.tar.gz
+      - name: Build Linux / Windows
+        if: runner.os != 'macOS'
+        working-directory: mkv-sbs
+        run: cargo build --release
+      - name: Build universal macOS binary
+        if: runner.os == 'macOS'
+        working-directory: mkv-sbs
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create target/aarch64-apple-darwin/release/mkv-sbs target/x86_64-apple-darwin/release/mkv-sbs -output dist/${{ matrix.asset }}
+      - name: Stage binary
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          mkdir -p mkv-sbs/dist
+          if [[ "${{ runner.os }}" == "Linux" ]]; then cp mkv-sbs/target/release/mkv-sbs mkv-sbs/dist/${{ matrix.asset }}; fi
+          if [[ "${{ runner.os }}" == "Windows" ]]; then cp mkv-sbs/target/release/mkv-sbs.exe mkv-sbs/dist/${{ matrix.asset }}; fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: mkv-sbs/dist/${{ matrix.asset }}
